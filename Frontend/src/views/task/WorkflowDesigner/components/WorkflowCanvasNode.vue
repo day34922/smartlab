@@ -102,6 +102,27 @@
             <span v-if="chip.value" class="kv-val">{{ chip.value }}</span>
           </span>
         </div>
+        <el-tooltip
+          v-if="isRuntimeParams && liveRows.length"
+          placement="bottom"
+          :show-after="180"
+          :teleported="true"
+        >
+          <template #content>
+            <div class="param-tooltip-list">
+              <div v-for="(line, idx) in liveLines" :key="`${line}-${idx}`" class="param-tooltip-line">{{ line }}</div>
+            </div>
+          </template>
+          <div class="node-live">
+            <div v-for="row in liveRows" :key="row.label" class="node-params-row">
+              <span class="kv is-live">
+                <span class="kv-label">{{ row.label }}</span>
+                <span class="kv-sep">:</span>
+                <span class="kv-val">{{ row.value }}</span>
+              </span>
+            </div>
+          </div>
+        </el-tooltip>
       </div>
     </div>
 
@@ -211,7 +232,11 @@ const controlOutputs = computed(() => workflowInterfaces.value.filter((item: Ite
 const inputPorts = computed(() => (props.node?.ports || []).filter((item: Item) => item.direction === 'IN'))
 const outputPorts = computed(() => (props.node?.ports || []).filter((item: Item) => item.direction === 'OUT'))
 const canvasSize = computed(() => workflowCanvasNodeSize(props.node || {}))
-const nodeDimensions = computed(() => ({ width: `${canvasSize.value.width}px`, height: `${canvasSize.value.height}px` }))
+const liveRows = computed(() => (Array.isArray(props.overlay?.liveChips) ? props.overlay.liveChips.filter((row: Item) => row?.label) : []))
+const liveLines = computed(() => (Array.isArray(props.overlay?.liveLines) ? props.overlay.liveLines : []))
+const liveExtraHeight = computed(() => (liveRows.value.length ? liveRows.value.length * 20 + 14 : 0))
+const nodeHeight = computed(() => canvasSize.value.height + liveExtraHeight.value)
+const nodeDimensions = computed(() => ({ width: `${canvasSize.value.width}px`, height: `${nodeHeight.value}px` }))
 const isCompact = computed(() => props.node?.functionType === 'START' || props.node?.functionType === 'END')
 const isBranch = computed(() => props.node?.functionType === 'BRANCH')
 const nodeTitle = computed(() => props.node?.nodeType === 'DEV_NODE'
@@ -288,13 +313,13 @@ function outputRowText(item: Item) {
 
 function sideHandleStyle(index: number, total: number) {
   if (isCompact.value) {
-    const center = canvasSize.value.height / 2
+    const center = nodeHeight.value / 2
     if (total <= 1) return { top: `${Math.round(center)}px` }
-    const spread = Math.min(24 * (total - 1), canvasSize.value.height - 16)
+    const spread = Math.min(24 * (total - 1), nodeHeight.value - 16)
     const start = center - spread / 2
     return { top: `${Math.round(start + spread * index / (total - 1))}px` }
   }
-  const available = Math.max(24, canvasSize.value.height - 52)
+  const available = Math.max(24, nodeHeight.value - 52)
   return { top: `${Math.round(26 + available * (index + 1) / (total + 1))}px` }
 }
 
@@ -313,7 +338,7 @@ function portLabelStyle(index: number, total: number) {
 </script>
 
 <style scoped>
-.canvas-node{position:relative;width:220px;min-height:44px;display:flex;border:1px solid var(--sl-border-base,#e4e7ed);border-radius:10px;background:#fff;box-shadow:var(--sl-shadow-sm);overflow:visible;transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;font-family:var(--sl-font-family)}
+.canvas-node{position:relative;width:260px;min-height:44px;display:flex;border:1px solid var(--sl-border-base,#e4e7ed);border-radius:10px;background:#fff;box-shadow:var(--sl-shadow-sm);overflow:visible;transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease;font-family:var(--sl-font-family)}
 .canvas-node:hover{border-color:#c4cad3;box-shadow:0 2px 4px rgba(16,24,40,.06),0 12px 28px -8px rgba(16,24,40,.14);transform:translateY(-1px)}
 .canvas-node.selected{border-color:var(--sl-primary,#2563eb);box-shadow:0 0 0 3px rgba(37,99,235,.14),var(--sl-shadow-sm)}
 .canvas-node.selected:hover{border-color:var(--sl-primary,#2563eb)}
@@ -359,6 +384,10 @@ function portLabelStyle(index: number, total: number) {
 .node-op span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--sl-text-heading,#1f2329);font-size:12.5px;font-weight:650}
 .node-params{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:4px;margin-top:4px;max-height:24px;overflow:hidden;max-width:100%}
 .node-params.is-runtime{flex-direction:column;flex-wrap:nowrap;gap:3px;width:100%;max-height:40px;overflow:hidden}
+.node-live{display:flex;flex-direction:column;gap:3px;width:100%;margin-top:5px;padding-top:4px;border-top:1px dashed #e2e8f0}
+.kv.is-live{background:#f0fdf4;border-color:#bbf7d0}
+.kv.is-live .kv-label{color:#4b7c5f}
+.kv.is-live .kv-val{color:#15803d}
 .node-params-row{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;width:100%;min-width:0}
 .kv{display:inline-flex;align-items:baseline;gap:3px;max-width:100%;min-width:0;padding:1px 6px;border:1px solid #e9ebef;border-radius:4px;background:#f5f6f8;color:#5b6470;font-size:10.5px;line-height:15px;white-space:nowrap;overflow:hidden}
 .kv-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:#5b6470}

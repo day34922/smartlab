@@ -2,9 +2,9 @@
 
 import os
 
-BASE = r"D:\smartlab2"
+BASE = r"D:\smartlab3"
 # execv 不做引号处理，路径含空格会被截断，必须选无空格路径
-NODE = r"C:\Users\22654\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
+NODE = r"C:\Users\22654\.workbuddy\binaries\node\versions\22.23.4-6\node.exe"
 FRONTEND = os.path.join(BASE, "Frontend")
 VITE = os.path.join(FRONTEND, "node_modules", "vite", "bin", "vite.js")
 LOG = os.path.join(BASE, ".run", "logs", "frontend.log")

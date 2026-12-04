@@ -13,7 +13,7 @@
       :max-zoom="maxZoom"
       :delete-key-code="null"
       @nodes-initialized="onNodesInitialized"
-      @pane-ready="refreshViewport"
+      @pane-ready="onPaneReady"
       @node-click="handleNodeClick"
     >
       <Background variant="lines" pattern-color="#f3f5f8" :gap="8" :size="1" />
@@ -126,35 +126,57 @@ function graphEdges() {
   ).map((edge: Item) => props.decorateEdge(edge, nodesByName.value))
 }
 
-function refreshViewport() {
+// 只在首次渲染（或节点集合变化）时自动适应视图，之后完全尊重用户自己的缩放。
+// 否则每次状态/实时值刷新都会 fitView，把用户滚轮放大后的视口打回全览。
+let fitDeadline = 0
+let nodeSignature = ''
+
+function allowFitWindow() {
+  fitDeadline = Date.now() + 900
+}
+
+function refreshViewport(allowFit = false) {
   nextTick(() => {
     try {
       const ids = getNodes.value.map((node: Item) => node.id).filter(Boolean)
       if (ids.length) updateNodeInternals(ids)
       else updateNodeInternals()
-      fitView({ padding: 0.18, duration: 0 })
+      if (allowFit && Date.now() <= fitDeadline) {
+        fitView({ padding: 0.18, duration: 0 })
+      }
     } catch {
       // Vue Flow viewport is not ready yet
     }
   })
 }
 
-function scheduleViewportRefresh() {
+function scheduleViewportRefresh(allowFit = false) {
   refreshTimers.splice(0).forEach(timer => window.clearTimeout(timer))
-  refreshViewport()
+  refreshViewport(allowFit)
   for (const ms of [48, 160, 360]) {
-    refreshTimers.push(window.setTimeout(refreshViewport, ms) as unknown as number)
+    refreshTimers.push(window.setTimeout(() => refreshViewport(allowFit), ms) as unknown as number)
   }
 }
 
 function rebuildCanvas() {
-  setNodes(graphNodes())
+  const nodes = graphNodes()
+  const signature = nodes.map((node: Item) => node.id).join('|')
+  const resetViewport = signature !== nodeSignature
+  if (resetViewport) {
+    nodeSignature = signature
+    allowFitWindow()
+  }
+  setNodes(nodes)
   setEdges(graphEdges())
-  scheduleViewportRefresh()
+  scheduleViewportRefresh(resetViewport)
 }
 
 function onNodesInitialized() {
-  scheduleViewportRefresh()
+  scheduleViewportRefresh(Date.now() <= fitDeadline)
+}
+
+function onPaneReady() {
+  scheduleViewportRefresh(Date.now() <= fitDeadline)
 }
 
 watch(
@@ -170,7 +192,8 @@ watch(
 onMounted(() => {
   const el = hostRef.value
   if (!el || typeof ResizeObserver === 'undefined') return
-  const observer = new ResizeObserver(() => scheduleViewportRefresh())
+  // 容器尺寸变化只重算连线，不动视口（缩放由用户掌控）
+  const observer = new ResizeObserver(() => scheduleViewportRefresh(false))
   observer.observe(el)
   onBeforeUnmount(() => observer.disconnect())
 })

@@ -76,6 +76,8 @@
                   :bindings="bindings"
                   :selected-step-id="selectedStepId"
                   :active-node-name="selectedGraphNode?.name"
+                  :live-attributes="liveAttributes"
+                  :live-now="liveNow"
                   @select-step="selectGraphStep"
                 />
                 <div v-else class="graph-loading"><el-skeleton :rows="5" animated /></div>
@@ -218,8 +220,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import axios from 'axios'
 import { Close, CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { workflowModelDisplayName } from '../../../../utils/workflowAuthoring.js'
@@ -282,6 +285,10 @@ const stepDrawerVisible = ref(false)
 const selectedStepId = ref<number | null>(null)
 const selectedGraphNode = ref<Item | null>(null)
 const activeGroupKey = ref('root')
+const liveAttributes = ref<Record<string, any>>({})
+const liveNow = ref(Date.now())
+let liveTickTimer: number | undefined
+let liveFetchTimer: number | undefined
 const groupsByKey = computed(() => new Map((props.groups || []).map(group => [group.groupKey, group])))
 const currentGroup = computed(() => groupsByKey.value.get(activeGroupKey.value) || props.groups?.[0] || null)
 const groupTrail = computed(() => runtimeGroupTrail(props.groups, currentGroup.value?.groupKey || activeGroupKey.value))
@@ -342,6 +349,48 @@ watch(() => props.groups, groups => {
     activeGroupKey.value = groups?.[0]?.groupKey || 'root'
   }
 })
+
+async function fetchLiveAttributes() {
+  try {
+    const res = await axios.get('/api/device/instance/snapshots')
+    if (res.data?.success && Array.isArray(res.data.data)) {
+      const map: Record<string, any> = {}
+      res.data.data.forEach((item: Item) => {
+        const key = String(item?.instanceId ?? item?.id ?? '')
+        if (key) map[key] = item?.latestAttributes || {}
+      })
+      liveAttributes.value = map
+    }
+  } catch (error) {
+    // 快照接口失败不影响任务详情展示，静默等待下一轮
+  }
+}
+
+function startLiveState() {
+  stopLiveState()
+  liveNow.value = Date.now()
+  fetchLiveAttributes()
+  liveTickTimer = window.setInterval(() => { liveNow.value = Date.now() }, 1000)
+  liveFetchTimer = window.setInterval(fetchLiveAttributes, 1500)
+}
+
+function stopLiveState() {
+  if (liveTickTimer) {
+    window.clearInterval(liveTickTimer)
+    liveTickTimer = undefined
+  }
+  if (liveFetchTimer) {
+    window.clearInterval(liveFetchTimer)
+    liveFetchTimer = undefined
+  }
+}
+
+watch(() => props.modelValue, open => {
+  if (open) startLiveState()
+  else stopLiveState()
+})
+
+onUnmounted(stopLiveState)
 
 function handleDrawerOpening() {
   graphReady.value = false

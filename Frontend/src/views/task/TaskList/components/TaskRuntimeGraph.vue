@@ -25,6 +25,7 @@ import {
 } from '../../../../utils/workflowCanvas.js'
 import WorkflowStageGraph from '../../components/WorkflowStageGraph.vue'
 import { nodeStatusLabel } from '../taskExecutionPresentation.js'
+import { buildLiveStateRows } from '../taskLiveState.js'
 
 type Item = Record<string, any>
 const props = withDefaults(defineProps<{
@@ -36,7 +37,9 @@ const props = withDefaults(defineProps<{
   activeNodeName?: string | null
   models?: Item[]
   bindings?: Item[]
-}>(), { task: null, workflow: null, steps: () => [], parentStepId: null, selectedStepId: null, activeNodeName: null, models: () => [], bindings: () => [] })
+  liveAttributes?: Record<string, any>
+  liveNow?: number
+}>(), { task: null, workflow: null, steps: () => [], parentStepId: null, selectedStepId: null, activeNodeName: null, models: () => [], bindings: () => [], liveAttributes: () => ({}), liveNow: 0 })
 const emit = defineEmits<{ 'select-step': [stepId: number | null, node: Item] }>()
 
 const graph = computed(() => buildRuntimeGraph(props.workflow || {}, props.steps, { parentStepId: props.parentStepId }))
@@ -59,10 +62,28 @@ const legendItems = [
 function bindingFor(node: Item) {
   if (node?.nodeType !== 'DEV_NODE') return null
   const list = props.bindings || []
-  return list.find(item => item.nodeName === node.name)
-    || list.find(item => item.slotId && node.slotId && String(item.slotId) === String(node.slotId))
-    || list.find(item => item.bindingKey && node.bindingKey && String(item.bindingKey) === String(node.bindingKey))
-    || null
+  // 子流程展开后，内层槽位形如 "137:2/136:3"，与外层 nodeName 会重名（都叫 device1），
+  // 必须先按层级圈定候选，再按节点名 + 设备模型精确定位，否则会串到别的设备上。
+  const inSubLayer = props.parentStepId != null
+  const layered = list.filter(item => {
+    const slot = String(item?.slotId || '')
+    return inSubLayer ? slot.includes('/') : !slot.includes('/')
+  })
+  const pool = layered.length ? layered : list
+
+  const bySlot = pool.find(item => item.slotId && node.slotId && String(item.slotId) === String(node.slotId))
+  if (bySlot) return bySlot
+  const byKey = pool.find(item => item.bindingKey && node.bindingKey && String(item.bindingKey) === String(node.bindingKey))
+  if (byKey) return byKey
+
+  const sameName = pool.filter(item => item.nodeName && item.nodeName === node.name)
+  if (!sameName.length) return null
+  return sameName.find(item => {
+    const modelOk = item.deviceModelId == null || node.deviceModelId == null
+      || Number(item.deviceModelId) === Number(node.deviceModelId)
+    const capabilityOk = !item.capabilityName || !node.capabilityName || item.capabilityName === node.capabilityName
+    return modelOk && capabilityOk
+  }) || sameName[0]
 }
 
 function runtimeOverlay(node: Item) {
@@ -77,14 +98,33 @@ function runtimeOverlay(node: Item) {
       task: props.task,
     })
     : null
-  const paramChips = capabilityDisplay
-    ? capabilityDisplay.parameters.map(param => ({
-      key: param.name,
-      label: param.label,
-      value: param.hasValue ? param.displayValue : '',
-      text: param.hasValue ? `${param.label}: ${param.displayValue}` : param.label,
-    }))
+  const liveState = capabilityDisplay && binding?.deviceInstanceId != null
+    ? buildLiveStateRows({
+      capabilityName: capabilityDisplay.capabilityName,
+      capabilityTitle: capabilityDisplay.title,
+      parameters: capabilityDisplay.parameters,
+      attributes: props.liveAttributes?.[String(binding.deviceInstanceId)],
+      step: node.step,
+      now: props.liveNow,
+    })
     : null
+  // 加热按实际执行段显示目标温度/时间，其余能力沿用原参数
+  const targetRows = liveState?.targetRows || []
+  const paramChips = targetRows.length
+    ? targetRows.map((row: Item, index: number) => ({
+      key: `target-${index}`,
+      label: row.label,
+      value: row.value,
+      text: `${row.label}: ${row.value}`,
+    }))
+    : (capabilityDisplay
+      ? capabilityDisplay.parameters.map(param => ({
+        key: param.name,
+        label: param.label,
+        value: param.hasValue ? param.displayValue : '',
+        text: param.hasValue ? `${param.label}: ${param.displayValue}` : param.label,
+      }))
+      : null)
   return {
     mode: 'runtime',
     status,
@@ -93,6 +133,8 @@ function runtimeOverlay(node: Item) {
     bound,
     boundLabel: bound ? (binding?.instanceName || binding?.deviceInstanceName || '已绑定') : '',
     paramChips,
+    liveChips: liveState?.rows || [],
+    liveLines: liveState?.lines || [],
   }
 }
 

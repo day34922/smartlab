@@ -44,14 +44,14 @@ export function workflowCanvasNodeSize(node = {}) {
     (node.ports || []).filter(item => item.direction === 'IN').length,
     (node.ports || []).filter(item => item.direction === 'OUT').length,
   )
-  const width = Math.max(220, 80 + maxPortCount * 40)
+  const width = Math.max(260, 100 + maxPortCount * 40)
   if (node.functionType === 'START' || node.functionType === 'END') {
     return { width, height: Math.max(44, 20 + maxSideCount * 24) }
   }
   if (node.functionType === 'BRANCH') {
     return { width, height: Math.max(96, 56 + Math.max(1, outCount) * 30, 48 + inCount * 24) }
   }
-  return { width, height: Math.max(118, 48 + maxSideCount * 24) }
+  return { width, height: Math.max(132, 56 + maxSideCount * 24) }
 }
 
 export function workflowSideHandleTop(node = {}, index, total) {

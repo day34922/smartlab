@@ -32,6 +32,7 @@
           <button class="btn-aliyun" type="button" @click="goToScada">组态界面</button>
           <button class="btn-aliyun" type="button" @click="goToTaskList">任务列表</button>
           <button class="btn-aliyun" type="button" @click="goToTaskDesigner">流程设计</button>
+          <button class="btn-aliyun" type="button" @click="openRealtimeBoard">实时状态</button>
         </div>
       </header>
 
@@ -159,6 +160,37 @@
       :devices="devices"
       :models="monitorModels"
     />
+
+    <!-- 全部设备实时状态总览（通道 1-8，每台只显示关键参数） -->
+    <el-dialog
+      v-model="realtimeVisible"
+      title="设备实时状态"
+      width="920px"
+      append-to-body
+      class="realtime-board-dialog"
+      @closed="stopRealtimePolling"
+    >
+      <div class="rt-board">
+        <div v-for="col in realtimeColumns" :key="col.no" class="rt-column">
+          <div v-for="group in col.groups" :key="group.channel" class="rt-channel">
+            <div class="rt-channel-head">通道 {{ group.channel }}</div>
+            <div
+              v-for="row in group.rows"
+              :key="row.name"
+              class="rt-row"
+              :class="{ 'is-offline': !row.online }"
+            >
+              <i class="rt-dot"></i>
+              <span class="rt-name" :title="row.name">{{ row.name }}</span>
+              <span class="rt-value">{{ row.cells[0].value }}</span>
+              <span class="rt-unit">{{ row.cells[0].unit }}</span>
+              <span class="rt-value">{{ row.cells[1].value }}</span>
+              <span class="rt-unit">{{ row.cells[1].unit }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -287,12 +319,42 @@ const gridOffsetX = computed(() => {
 })
 
 /**
- * 卡片排序：同模型归为一组（按首次出现顺序），组内按名称末尾数字升序
- * 例：反应釜#1 → 反应釜#8，热阱#1 → 热阱#8，无编号的排在组尾
+ * 卡片排序：先固定前两台，再按「通道 1 → 通道 8」逐通道铺开，其余设备排最后
+ * 通道内顺序：反应釜 → 热阱 → 气密连接器 → CO流量计 → H2流量计 → 电磁阀
+ * 末尾设备沿用旧规则：按型号首次出现顺序分组，组内按名称末尾数字升序
  */
 const nameTailNumber = (name: string) => {
   const matched = String(name || '').match(/(\d+)\s*$/)
   return matched ? Number(matched[1]) : Number.MAX_SAFE_INTEGER
+}
+
+const LEADING_DEVICE_NAMES = ['PLC-上位机控制系统', '三轴机械臂']
+const CHANNEL_DEVICE_ORDER = ['反应釜', '热阱', '气密连接器', 'CO流量计', 'H2流量计', '电磁阀']
+const CHANNEL_COUNT = 8
+const TAIL_RANK = 10000
+
+/** 设备名 → 排序位次；不参与通道编排的返回 null */
+const channelRankOf = (rawName: string): number | null => {
+  const name = String(rawName || '').replace(/\s+/g, '')
+  if (!name) return null
+
+  const leadingIdx = LEADING_DEVICE_NAMES.findIndex(item => name === item || name.startsWith(item))
+  if (leadingIdx >= 0) return leadingIdx
+
+  const matched = name.match(/^(反应釜|热阱|气密连接器|CO流量计|H2流量计|电磁阀)#?(\d+)$/)
+  if (!matched) return null
+
+  const typeIdx = CHANNEL_DEVICE_ORDER.indexOf(matched[1])
+  const channelNo = Number(matched[2])
+  if (typeIdx < 0 || !Number.isInteger(channelNo) || channelNo < 1) return null
+
+  // 通道之外的电磁阀（#9 起）紧跟在通道 8 之后、其余设备之前
+  if (matched[1] === '电磁阀' && channelNo > CHANNEL_COUNT) {
+    return LEADING_DEVICE_NAMES.length + CHANNEL_COUNT * CHANNEL_DEVICE_ORDER.length + (channelNo - CHANNEL_COUNT - 1)
+  }
+  if (channelNo > CHANNEL_COUNT) return null
+
+  return LEADING_DEVICE_NAMES.length + (channelNo - 1) * CHANNEL_DEVICE_ORDER.length + typeIdx
 }
 
 const sortDevicesForGrid = (list: any[]) => {
@@ -304,6 +366,14 @@ const sortDevicesForGrid = (list: any[]) => {
   })
 
   return [...list].sort((a, b) => {
+    const rankA = channelRankOf(a.instanceName)
+    const rankB = channelRankOf(b.instanceName)
+    if (rankA != null || rankB != null) {
+      const left = rankA ?? TAIL_RANK
+      const right = rankB ?? TAIL_RANK
+      if (left !== right) return left - right
+    }
+
     const groupA = groupOrder[String(a.modelId ?? '')]
     const groupB = groupOrder[String(b.modelId ?? '')]
     if (groupA !== groupB) return groupA - groupB
@@ -500,6 +570,109 @@ const fetchData = async () => {
   }
 }
 
+/* ---------- 全部设备实时状态总览 ---------- */
+const REALTIME_CHANNEL_COUNT = 8
+const REALTIME_DEVICE_ORDER = ['反应釜', '热阱', '气密连接器', 'CO流量计', 'H2流量计', '电磁阀']
+/** 每类设备只展示的关键参数（attribute_1/2 来自设备模型定义） */
+const REALTIME_FIELDS: Record<string, Array<{ key: string; unit: string; decimals: number; boolText?: [string, string] }>> = {
+  反应釜: [
+    { key: 'attribute_1', unit: '℃', decimals: 1 },
+    { key: 'attribute_2', unit: 'MPa', decimals: 2 },
+  ],
+  热阱: [{ key: 'attribute_1', unit: '℃', decimals: 1 }],
+  气密连接器: [{ key: 'attribute_1', unit: '', decimals: 0, boolText: ['已闭合', '已断开'] }],
+  CO流量计: [{ key: 'attribute_1', unit: 'ml/min', decimals: 1 }],
+  H2流量计: [{ key: 'attribute_1', unit: 'ml/min', decimals: 1 }],
+  电磁阀: [{ key: 'attribute_1', unit: '', decimals: 0, boolText: ['已打开', '已关闭'] }],
+}
+
+const realtimeVisible = ref(false)
+const realtimeSnapshots = ref<Record<string, any>>({})
+let realtimeTimer: number | undefined
+
+const formatRealtimeValue = (raw: any, field: { decimals: number; boolText?: [string, string] }) => {
+  if (raw === undefined || raw === null || raw === '') return '--'
+  if (field.boolText) {
+    const truthy = raw === true || String(raw).toLowerCase() === 'true'
+    return truthy ? field.boolText[0] : field.boolText[1]
+  }
+  const num = Number(raw)
+  if (Number.isNaN(num)) return String(raw)
+  return num.toFixed(field.decimals)
+}
+
+const realtimeGroups = computed(() => {
+  const byName = new Map<string, any>()
+  devices.value.forEach((device: any) => {
+    const name = String(device.instanceName || '').trim()
+    if (name) byName.set(name, device)
+  })
+
+  const groups = []
+  for (let channel = 1; channel <= REALTIME_CHANNEL_COUNT; channel++) {
+    const rows = REALTIME_DEVICE_ORDER.map(type => {
+      const name = `${type}#${channel}`
+      const device = byName.get(name)
+      if (!device) return null
+
+      const key = String(device.instanceId ?? device.id ?? '')
+      const snapshot = realtimeSnapshots.value[key]
+      const online = String(snapshot?.onlineStatus || '').toUpperCase() === 'ONLINE'
+        || device.isOnline === true
+        || device.onlineStatus === 'ONLINE'
+      const attrs = snapshot?.latestAttributes || {}
+
+      const cells = REALTIME_FIELDS[type].slice(0, 2).map(field => ({
+        value: online ? formatRealtimeValue(attrs[field.key], field) : '--',
+        unit: online ? field.unit : '',
+      }))
+      while (cells.length < 2) cells.push({ value: '', unit: '' })
+
+      return { name, online, cells }
+    }).filter(Boolean)
+
+    groups.push({ channel, rows })
+  }
+  return groups
+})
+
+const realtimeColumns = computed(() => {
+  const groups = realtimeGroups.value
+  return [
+    { no: 1, groups: groups.slice(0, 4) },
+    { no: 2, groups: groups.slice(4, 8) },
+  ]
+})
+
+const fetchRealtimeSnapshots = async () => {
+  try {
+    const res = await axios.get('/api/device/instance/snapshots')
+    if (res.data?.success && Array.isArray(res.data.data)) {
+      const map: Record<string, any> = {}
+      res.data.data.forEach((snapshot: any) => {
+        if (snapshot?.instanceId != null) map[String(snapshot.instanceId)] = snapshot
+      })
+      realtimeSnapshots.value = map
+    }
+  } catch {
+    // 轮询失败时保留上一帧数据
+  }
+}
+
+const stopRealtimePolling = () => {
+  if (realtimeTimer) {
+    window.clearInterval(realtimeTimer)
+    realtimeTimer = undefined
+  }
+}
+
+const openRealtimeBoard = () => {
+  stopRealtimePolling()
+  realtimeVisible.value = true
+  void fetchRealtimeSnapshots()
+  realtimeTimer = window.setInterval(fetchRealtimeSnapshots, 1500)
+}
+
 onMounted(() => {
   updateTime()
   timer = window.setInterval(updateTime, 1000)
@@ -521,6 +694,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (timer) window.clearInterval(timer)
   if (mqttTimer) window.clearInterval(mqttTimer)
+  stopRealtimePolling()
   releaseCurrentDeviceSnapshot?.()
   releaseCurrentDeviceSnapshot = null
   if (canvasObserver) {
@@ -1022,5 +1196,62 @@ onUnmounted(() => {
   margin: 0;
   font-size: 12px;
   color: #94a3b8;
+}
+
+/* 全部设备实时状态总览 */
+.rt-board {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 40px;
+}
+.rt-channel + .rt-channel {
+  margin-top: 12px;
+}
+.rt-channel-head {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: 0.5px;
+  padding: 4px 0 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.rt-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) 76px 46px 76px 46px;
+  align-items: center;
+  height: 22px;
+  font-size: 12.5px;
+  color: #0f172a;
+}
+.rt-row.is-offline {
+  color: #94a3b8;
+}
+.rt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+}
+.rt-row.is-offline .rt-dot {
+  background: #cbd5e1;
+}
+.rt-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding-right: 8px;
+}
+.rt-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rt-unit {
+  padding-left: 4px;
+  font-size: 11px;
+  color: #64748b;
+}
+.rt-row.is-offline .rt-unit {
+  color: #cbd5e1;
 }
 </style>
